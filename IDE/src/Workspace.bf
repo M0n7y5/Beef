@@ -123,6 +123,11 @@ namespace IDE
 			//  isn't saved, so a host-dependent default would drop an explicit setting from a workspace
 			//  file shared between hosts. Options.IsHotSwappingEnabled is what applies the host
 			public bool SupportsHotSwapping => (this == .Windows) || (this == .Linux);
+
+			public static bool HasLeakCollector(PlatformType platformType)
+			{
+				return (platformType == .Windows) || (platformType == .Linux);
+			}
 			
 			public static PlatformType GetFromName(StringView name, StringView targetTriple = default)
 			{
@@ -914,7 +919,7 @@ namespace IDE
                                 data.ConditionalAdd("EnableObjectDebugFlags", options.mEnableObjectDebugFlags, !isRelease);
                                 data.ConditionalAdd("EmitObjectAccessCheck", options.mEmitObjectAccessCheck, !isRelease);
 								data.ConditionalAdd("ArithmeticCheck", options.mArithmeticCheck, false);
-                                data.ConditionalAdd("EnableRealtimeLeakCheck", options.mEnableRealtimeLeakCheck, (platformType == .Windows) && !isRelease);
+                                data.ConditionalAdd("EnableRealtimeLeakCheck", options.mEnableRealtimeLeakCheck, PlatformType.HasLeakCollector(platformType) && !isRelease);
                                 data.ConditionalAdd("EnableSideStack", options.mEnableSideStack, (platformType == .Windows) && isParanoid);
 								data.ConditionalAdd("AllowHotSwapping", options.mAllowHotSwapping, (platformType.SupportsHotSwapping) && (!isRelease));
 								data.ConditionalAdd("AllocStackTraceDepth", options.mAllocStackTraceDepth, 1);
@@ -1134,14 +1139,13 @@ namespace IDE
 			options.mEmitObjectAccessCheck = !isRelease;
 			options.mArithmeticCheck = false;
 
+			options.mEnableRealtimeLeakCheck = PlatformType.HasLeakCollector(platformType) && !isRelease;
 			if (platformType == .Windows)
 			{
-				options.mEnableRealtimeLeakCheck = !isRelease;
 				options.mEnableSideStack = isParanoid;
 			}
 			else
 			{
-	            options.mEnableRealtimeLeakCheck = false;
 	            options.mEnableSideStack = false;
 			}
 			options.mAllowHotSwapping = ((platformType.SupportsHotSwapping) && (!isRelease));
@@ -1257,7 +1261,7 @@ namespace IDE
                     options.mEnableObjectDebugFlags = data.GetBool("EnableObjectDebugFlags", !isRelease);
                     options.mEmitObjectAccessCheck = data.GetBool("EmitObjectAccessCheck", !isRelease);
 					options.mArithmeticCheck = data.GetBool("ArithmeticCheck", false);
-                    options.mEnableRealtimeLeakCheck = data.GetBool("EnableRealtimeLeakCheck", (platformType == .Windows) && !isRelease);
+                    options.mEnableRealtimeLeakCheck = data.GetBool("EnableRealtimeLeakCheck", PlatformType.HasLeakCollector(platformType) && !isRelease);
                     options.mEnableSideStack = data.GetBool("EnableSideStack", (platformType == .Windows) && isParanoid);
 					options.mAllowHotSwapping = data.GetBool("AllowHotSwapping", (platformType.SupportsHotSwapping) && (!isRelease));
 					options.mAllocStackTraceDepth = data.GetInt("AllocStackTraceDepth", 1);
