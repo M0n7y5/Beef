@@ -1301,13 +1301,8 @@ bool BfMethodInstance::GetParamIsSplat(int paramIdx)
 	}
 
 	BfMethodParam* methodParam = &mParams[paramIdx];
-	if (methodParam->mDelegateParamIdx != -1)
-	{
-		BfMethodInstance* invokeMethodInstance = methodParam->GetDelegateParamInvoke();
-		if (invokeMethodInstance == NULL)
-			return false;
-		return invokeMethodInstance->GetParamIsSplat(methodParam->mDelegateParamIdx);
-	}
+	if ((methodParam->mDelegateParamIdx != -1) && (methodParam->mResolvedType->IsMethodRef()))
+		return methodParam->GetDelegateParamInvoke()->GetParamIsSplat(methodParam->mDelegateParamIdx);
 	return methodParam->mIsSplat;
 }
 
