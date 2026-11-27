@@ -198,6 +198,7 @@ void BfMethodMatcher::Init(const BfMethodGenericArguments& methodGenericArgument
 	mBestMethodDef = NULL;
 	mBackupMethodDef = NULL;
 	mBackupMatchKind = BackupMatchKind_None;
+	mBackupGenericArityMatches = false;
 	mBestRawMethodInstance = NULL;
 	mBestMethodTypeInstance = NULL;
 	mExplicitInterfaceCheck = NULL;
@@ -1808,19 +1809,16 @@ bool BfMethodMatcher::CheckMethod(BfTypeInstance* targetTypeInstance, BfTypeInst
 
 	int uniqueGenericStartIdx = mModule->GetLocalInferrableGenericArgCount(checkMethod);
 
+	bool genericArityMatches = true;
 	if (mHadExplicitGenericArguments)
 	{
 		int genericArgDelta = (int)(checkMethod->mGenericParams.size() - (mExplicitMethodGenericArguments.size() + uniqueGenericStartIdx));
 		if (mHadOpenGenericArguments)
-		{
-			if (genericArgDelta <= 0)
-				goto NoMatch;
-		}
+			genericArityMatches = (genericArgDelta > 0);
 		else
-		{
-			if (genericArgDelta != 0)
-				goto NoMatch;
-		}
+			genericArityMatches = (genericArgDelta == 0);
+		if (!genericArityMatches)
+			goto NoMatch;
 	}
 
 	for (auto& checkGenericArgRef : mCheckMethodGenericArguments)
@@ -2665,7 +2663,13 @@ NoMatch:
 			if ((prevParamDiff >= 0) && (paramDiff < 0))
 				return false;
 
-			if (argMatchCount < mBackupArgMatchCount)
+			// A candidate of the explicit generic arity gives the relevant error, such as a failed constraint
+			if (genericArityMatches != mBackupGenericArityMatches)
+			{
+				if (!genericArityMatches)
+					return false;
+			}
+			else if (argMatchCount < mBackupArgMatchCount)
 				return false;
 			else if (argMatchCount == mBackupArgMatchCount)
 			{
@@ -2690,6 +2694,7 @@ NoMatch:
 		mBackupMatchKind = curMatchKind;
 		mBackupMethodDef = checkMethod;
 		mBackupArgMatchCount = argMatchCount;
+		mBackupGenericArityMatches = genericArityMatches;
 		// Lie temporarily to store at least one candidate (but mBestMethodDef is still NULL)
 		hadMatch = true;
 	}
