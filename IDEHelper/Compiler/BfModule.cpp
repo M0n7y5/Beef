@@ -9361,7 +9361,9 @@ bool BfModule::CheckGenericConstraints(const BfGenericParamSource& genericParamS
 
 		if (auto checkTypeInst = checkArgElementType->ToTypeInstance())
 		{
-			if (checkTypeInst->IsObjectOrStruct())
+			// A generic argument is checked through its type constraint here, and its own 'new' already refused abstract and delegate types
+			bool canConstruct = ((checkGenericParamFlags & BfGenericParamFlag_New) != 0) || ((!checkTypeInst->mTypeDef->mIsAbstract) && (!checkTypeInst->IsDelegate()));
+			if ((checkTypeInst->IsObjectOrStruct()) && (canConstruct))
 			{
 				checkTypeInst->mTypeDef->PopulateMemberSets();
 				BfMemberSetEntry* entry = NULL;
