@@ -298,6 +298,14 @@ public:
 	Beefy::CritSect mCritSect;	
 	Beefy::SyncEvent mCollectEvent;
 	Beefy::SyncEvent mCollectDoneEvent;
+	Beefy::SyncEvent mBoundaryDoneEvent;
+	volatile bool mBoundaryRequested;
+	bool mBoundaryActive;
+	bool mTestBoundaries;
+	BfpThreadId mBoundaryThreadId;
+	intptr mBoundaryStack;
+	int mBoundaryLeakCount;
+	Beefy::String mBoundaryReport;
 
 	BfpThread* mGCThread;
 	//BfObject* mEphemeronTombstone;
@@ -425,6 +433,7 @@ public:
 	void PerformCollection();
 	void Collect(bool async);	
 	void DebugDumpLeaks();
+	int32 CollectTestLeaks(void* stackStart, const char** outReport);
 
 	void ObjReportHandleSpan(tcmalloc_obj::Span* span, int expectedStartPage, int& objectCount, intptr& freeSize, Beefy::Dictionary<bf::System::Type*, AllocInfo>& sizeMap);
 	void ObjReportScan(int& objectCount, intptr& freeSize, Beefy::Dictionary<bf::System::Type*, AllocInfo>& sizeMap);
@@ -512,6 +521,7 @@ namespace bf
 			BFRT_EXPORT static void AddStackMarkableObject(Object* obj);
 			BFRT_EXPORT static void RemoveStackMarkableObject(Object* obj);
 			BFRT_EXPORT static void AddPendingThread(void* internalThreadInfo);			
+			BFRT_EXPORT static int32 CollectTestLeaks(void* stackStart, char** outReport);
 			
 		public:
 			BFRT_EXPORT static void Disable();
