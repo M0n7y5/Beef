@@ -3540,7 +3540,7 @@ void GC::SetReleaseCheckPeriod(intptr periodMS)
 
 int32 GC::CollectTestLeaks(void* stackStart, char** outReport)
 {
-	return 0;
+	return BfGCCollectTestLeaks(stackStart, (const char**)outReport);
 }
 
 extern "C" BFRT_EXPORT bool BfGC_GetReleaseStats(BfGCReleaseStats* stats)

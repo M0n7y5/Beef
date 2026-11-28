@@ -489,6 +489,7 @@ void BfRawShutdown();
 void BfGCInit();
 void BfGCStopCollecting();
 void BfGCCollect(bool async);
+int32 BfGCCollectTestLeaks(void* stackStart, const char** outReport);
 void BfGCSetAutoCollectPeriod(intptr periodMS);
 void BfGCSetCollectFreeThreshold(intptr freeBytes);
 void BfGCReportTLSMember(void* ptr, void* markFunc);
