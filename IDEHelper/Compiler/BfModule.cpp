@@ -26433,6 +26433,9 @@ void BfModule::DoMethodDeclaration(BfMethodDeclaration* methodDeclaration, bool 
 		auto& methodParam = mCurMethodInstance->mParams[paramIdx];
 
 		BfType* checkType = methodParam.mResolvedType;
+		// A pack element is splatted by its own type and position, as GetIRFunctionInfo and the prologue do
+		if ((methodParam.mDelegateParamIdx != -1) && (!checkType->IsMethodRef()))
+			checkType = methodInstance->GetParamType(paramIdx);
 		int checkArgIdx = argIdx;
 		if ((paramIdx == 0) && (methodDef->mHasExplicitThis))
 		{
