@@ -12248,6 +12248,17 @@ namespace IDE
 			mDeferredCompilerText.Clear();
 		}
 
+		// A second compile pass takes back the messages printed since the mark, so a host printing to a stream holds them until the compile ends
+		protected virtual void MarkCompilerOutput(int32 markId)
+		{
+			mOutputPanel?.Mark(markId);
+		}
+
+		protected virtual void UndoCompilerOutput(int32 markId)
+		{
+			mOutputPanel?.MarkUndo(markId);
+		}
+
 		void ShowBeefCompileMessages(BfPassInstance passInstance)
 		{
 			while (true)
@@ -12266,7 +12277,7 @@ namespace IDE
 					{
 						var sv = str.Substring(":mark ".Length, crPos - ":mark ".Length);
 						int32 markId = int32.Parse(sv).GetValueOrDefault();
-						mOutputPanel?.Mark(markId);
+						MarkCompilerOutput(markId);
 					}
 					str.Remove(0, crPos + 1);
 				}
@@ -12277,7 +12288,7 @@ namespace IDE
 					{
 						var sv = str.Substring(":mark_undo ".Length, crPos - ":mark_undo ".Length);
 						int32 markId = int32.Parse(sv).GetValueOrDefault();
-						mOutputPanel?.MarkUndo(markId);
+						UndoCompilerOutput(markId);
 					}
 					str.Remove(0, crPos + 1);
 				}
