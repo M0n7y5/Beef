@@ -155,6 +155,11 @@ echo Building BeefBuild
 echo Testing IDEHelper/Tests in BeefBuild
 ./BeefBuild -proddir=../../IDEHelper/Tests -test
 
+if [[ "$OSTYPE" != "darwin"* ]]; then
+	echo Building BeefHelper
+	./BeefBuild -proddir=../../BeefHelper -config=Release $PACKAGE_DEFINE
+fi
+
 ### IDE ###
 if [ -n "$BUILD_IDE" ]; then
 
