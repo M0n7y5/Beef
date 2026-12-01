@@ -1,0 +1,7 @@
+FileVersion = 1
+Projects = {BeefHelper = {Path = "."}, corlib = "*", Beefy2D = {Path = "../BeefLibs/Beefy2D"}}
+Unlocked = ["corlib"]
+ExtraPlatforms = ["Linux64"]
+
+[Workspace]
+StartupProject = "BeefHelper"
