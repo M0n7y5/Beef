@@ -303,6 +303,7 @@ namespace IDE
 		public bool mCompilingBeef = false;
 		public bool mWantsClean = false;
 		public bool mWantsBeefClean = false;
+		bool mBeefCleanKeepsBuildCache;
 		public bool mWantsRehupCallstack = false;
 		public bool mDebugAutoBuild = false;
 		public bool mDebugAutoRun = false;
@@ -4561,6 +4562,7 @@ namespace IDE
 				return; // Ignore
 			}
 			mWantsBeefClean = true;
+			mBeefCleanKeepsBuildCache = false;
 		}
 
 		[IDECommand]
@@ -5690,6 +5692,7 @@ namespace IDE
 			mSafeMode = !mSafeMode;
 			mNoResolve = mSafeMode;
 			mWantsBeefClean = true;
+			mBeefCleanKeepsBuildCache = false;
 		}
 
 		[IDECommand]
@@ -10933,6 +10936,7 @@ namespace IDE
 		public void RenameProject(Project project, String newName)
 		{
 			mWantsBeefClean = true;
+			mBeefCleanKeepsBuildCache = false;
 
 			var checkDeclName = (project.mProjectName !== project.mProjectNameDecl) && (mWorkspace.FindProject(project.mProjectNameDecl) == project);
 
@@ -12936,7 +12940,11 @@ namespace IDE
 
 				if (!cacheValid)
 				{
-					OutputLine("Compiler cache invalid, performing clean rebuild");
+					// Another process built here: restart the compiler but keep build.dat, whose module hashes a fresh BeefBuild trusts too
+					OutputLine("Compiler cache invalid, restarting the compiler");
+					// A clean asked for already deletes the cache, as it did before this one was known
+					if (!mWantsBeefClean)
+						mBeefCleanKeepsBuildCache = true;
 					mWantsBeefClean = true;
 				}
 			}
@@ -14571,7 +14579,7 @@ namespace IDE
 
 						var workspaceBuildDir = scope String();
 						GetWorkspaceBuildDir(workspaceBuildDir);
-						if (Directory.Exists(workspaceBuildDir))
+						if ((!mBeefCleanKeepsBuildCache) && (Directory.Exists(workspaceBuildDir)))
 						{
 							var result = Utils.DelTree(workspaceBuildDir, scope (fileName) =>
 								{
@@ -14596,7 +14604,9 @@ namespace IDE
 						mCompileSinceCleanCount = 0;
 						mBfBuildSystem = new BfSystem();
 						mBfBuildCompiler = mBfBuildSystem.CreateCompiler(false);
-						mBfBuildCompiler.ClearBuildCache();
+						if (!mBeefCleanKeepsBuildCache)
+							mBfBuildCompiler.ClearBuildCache();
+						mBeefCleanKeepsBuildCache = false;
 
 						/*foreach (var project in mWorkspace.mProjects)
 						{
