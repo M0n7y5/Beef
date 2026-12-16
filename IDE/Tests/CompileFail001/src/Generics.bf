@@ -66,6 +66,46 @@ namespace IDETest
 			Method5<E, F>(); //FAIL Generic argument 'A', declared to be 'E' for 'IDETest.Generics.Method5<E, F>()', must implement 'System.Collections.IEnumerable<F>'
 		}
 
+		interface IMarked
+		{
+		}
+
+		struct Marked : IMarked
+		{
+		}
+
+		static void ArityUp<A>() where A : IMarked
+		{
+		}
+
+		static void ArityUp<A, B>() where A : IMarked where B : IMarked
+		{
+		}
+
+		static void ArityDown<A, B>() where A : IMarked where B : IMarked
+		{
+		}
+
+		static void ArityDown<A>() where A : IMarked
+		{
+		}
+
+		static void ArityParams<A>(int x) where A : IMarked
+		{
+		}
+
+		static void ArityParams<A, B>() where A : IMarked where B : IMarked
+		{
+		}
+
+		static void TestArityConstraints()
+		{
+			ArityUp<Marked, int>(); //FAIL Generic argument 'B', declared to be 'int' for 'IDETest.Generics.ArityUp<IDETest.Generics.Marked, int>()', must implement 'IDETest.Generics.IMarked'
+			ArityDown<Marked, int>(); //FAIL Generic argument 'B', declared to be 'int' for 'IDETest.Generics.ArityDown<IDETest.Generics.Marked, int>()', must implement 'IDETest.Generics.IMarked'
+			ArityParams<Marked, int>(); //FAIL Generic argument 'B', declared to be 'int' for 'IDETest.Generics.ArityParams<IDETest.Generics.Marked, int>()', must implement 'IDETest.Generics.IMarked'
+			ArityUp<Marked, Marked, Marked>(); //FAIL Too many generic arguments, expected 2 fewer
+		}
+
 		interface IFaceB<T>
 		{
 			void MethodA0();
