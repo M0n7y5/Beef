@@ -1922,34 +1922,267 @@ namespace System {
 
 
 #if !FEATURE_WIN32_REGISTRY
-        //
-        // GetLocalTimeZoneFromTzFile -
-        //
-        // Helper function used by 'GetLocalTimeZone()' - this function wraps the call
-        // for loading time zone data from computers without Registry support.
-        //
-        // The GetLocalTzFile() call returns a Byte[] containing the compiled tzfile.
-        // 
-        static private TimeZoneInfo GetLocalTimeZoneFromTzFile() {
-            /*uint8[] rawData = GetLocalTzFile();
+#if !BF_PLATFORM_WASM
+        [CRepr]
+        struct PosixTm
+        {
+            public int32 mSec, mMin, mHour, mMDay, mMon, mYear, mWDay, mYDay, mIsDst;
+            public int mGmtOff;
+            public char8* mZone;
+        }
 
-            if (rawData != null) {
-                try {
-                    return new TimeZoneInfo(rawData, false); // create a TimeZoneInfo instance from the TZif data w/ DST support
+        [CLink]
+        static extern void tzset();
+        [CLink]
+        static extern PosixTm* localtime_r(int* time, PosixTm* result);
+        [CLink]
+        static extern int readlink(char8* path, char8* buf, int bufSize);
+
+        // Adjustment rules only hold whole minutes
+        static int32 GetPosixUtcOffsetMinutes(int64 unixTime, String zoneName = null)
+        {
+            int time = (int)unixTime;
+            PosixTm tm = default;
+            if (localtime_r(&time, &tm) == null)
+                return 0;
+            if ((zoneName != null) && (tm.mZone != null))
+                zoneName.Set(StringView(tm.mZone));
+            return (int32)Math.Round(tm.mGmtOff / 60.0);
+        }
+
+        struct PosixZoneYear
+        {
+            public int32 mMinOffset;
+            public int32 mMaxOffset;
+            public DateTime mFirstUp;
+            public DateTime mLastUp;
+            public DateTime mFirstDown;
+            public DateTime mLastDown;
+        }
+
+        struct PosixRule
+        {
+            public bool mMerges;
+            public TimeSpan mDelta;
+            public TimeSpan mBaseDelta;
+            public TransitionTime mStart;
+            public TransitionTime mEnd;
+            public DateTime mStartWall;
+            public DateTime mEndWall;
+        }
+
+        static private TimeZoneInfo GetLocalTimeZoneFromTzFile() {
+            // Comptime cannot call the C library, so comptime local time stays UTC
+            if (Compiler.IsComptime)
+                return Utc;
+
+            // A 32 bit time_t only covers 1901 to 2038
+            int firstYear = (sizeof(int) < 8) ? 1902 : 1900;
+            int lastYear = (sizeof(int) < 8) ? 2037 : 2100;
+            tzset();
+
+            int64 epochTicks = DateTime(1970, 1, 1).Ticks;
+            int64 ToUnix(DateTime dateTime) => (dateTime.Ticks - epochTicks) / TimeSpan.TicksPerSecond;
+
+            PosixZoneYear[] years = scope .[lastYear - firstYear + 1];
+            int startedYears = 0;
+
+            // Weekly steps miss only a pair of transitions that cancel out within one week
+            const int64 step = 7 * 24 * 60 * 60;
+            int64 time = ToUnix(DateTime(firstYear, 1, 1)) - step;
+            int64 endTime = ToUnix(DateTime(lastYear + 1, 1, 1)) + step;
+            int32 offset = GetPosixUtcOffsetMinutes(time);
+            while (time < endTime)
+            {
+                int64 next = time + step;
+                if (GetPosixUtcOffsetMinutes(next) == offset)
+                {
+                    time = next;
+                    continue;
                 }
-                catch (ArgumentException) {}
-                catch (InvalidTimeZoneException) {}
-                try {
-                    return new TimeZoneInfo(rawData, true); // create a TimeZoneInfo instance from the TZif data w/o DST support
+                while (next - time > 1)
+                {
+                    int64 mid = time + (next - time) / 2;
+                    if (GetPosixUtcOffsetMinutes(mid) == offset)
+                        time = mid;
+                    else
+                        next = mid;
                 }
-                catch (ArgumentException) {}
-                catch (InvalidTimeZoneException) {}
-             }
-            // the data returned from the PAL is completely bogus; return a dummy entry
-            return CreateCustomTimeZone(c_localId, TimeSpan.Zero, c_localId, c_localId);*/
-			// TODO: Not implemented.
+                int32 newOffset = GetPosixUtcOffsetMinutes(next);
+                DateTime localBefore = DateTime(epochTicks + (next + offset * 60) * TimeSpan.TicksPerSecond);
+                DateTime localAfter = DateTime(epochTicks + (next + newOffset * 60) * TimeSpan.TicksPerSecond);
+                // A change at a year's first instant, or one straddling the new year, sets the offset the year starts with
+                bool startsYear = (localBefore.Year != localAfter.Year) || ((localBefore.DayOfYear == 1) && (localBefore.TimeOfDay == TimeSpan.Zero));
+                int yearIdx = Math.Max(localBefore.Year, localAfter.Year) - firstYear;
+                for (; startedYears <= Math.Min(yearIdx, years.Count - 1); startedYears++)
+                {
+                    years[startedYears].mMinOffset = offset;
+                    years[startedYears].mMaxOffset = offset;
+                }
+                if ((yearIdx >= 0) && (yearIdx < years.Count))
+                {
+                    PosixZoneYear* year = &years[yearIdx];
+                    if (startsYear)
+                    {
+                        year.mMinOffset = newOffset;
+                        year.mMaxOffset = newOffset;
+                    }
+                    else
+                    {
+                        year.mMinOffset = Math.Min(year.mMinOffset, newOffset);
+                        year.mMaxOffset = Math.Max(year.mMaxOffset, newOffset);
+                        if (newOffset > offset)
+                        {
+                            if (year.mFirstUp == default)
+                                year.mFirstUp = localBefore;
+                            year.mLastUp = localBefore;
+                        }
+                        else
+                        {
+                            if (year.mFirstDown == default)
+                                year.mFirstDown = localBefore;
+                            year.mLastDown = localBefore;
+                        }
+                    }
+                }
+                time = next;
+                offset = newOffset;
+            }
+            for (; startedYears < years.Count; startedYears++)
+            {
+                years[startedYears].mMinOffset = offset;
+                years[startedYears].mMaxOffset = offset;
+            }
+
+            int currentIdx = Math.Clamp(DateTime.UtcNow.Year - firstYear, 0, years.Count - 1);
+            int32 baseOffset = years[currentIdx].mMinOffset;
+
+            TransitionTime ToFixed(DateTime local) => TransitionTime.CreateFixedDateRule(DateTime(local.TimeOfDay.Ticks), local.Month, local.Day);
+            TransitionTime ToFloating(DateTime local)
+            {
+                int week = (local.Day - 1) / 7 + 1;
+                if (local.Day + 7 > DateTime.DaysInMonth(local.Year, local.Month).Value)
+                    week = 5;
+                return TransitionTime.CreateFloatingDateRule(DateTime(local.TimeOfDay.Ticks), local.Month, week, local.DayOfWeek);
+            }
+
+            List<AdjustmentRule> rules = scope .();
+            defer { ClearAndDeleteItems!(rules); }
+            int pendingYear = -1;
+            PosixRule pending = default;
+            for (int i <= years.Count)
+            {
+                bool hasRule = false;
+                PosixRule rule = default;
+                if (i < years.Count)
+                {
+                    let year = years[i];
+                    rule.mDelta = TimeSpan(0, year.mMaxOffset - year.mMinOffset, 0);
+                    rule.mBaseDelta = TimeSpan(0, year.mMinOffset - baseOffset, 0);
+                    // A range no DST rule can hold, such as a move across the date line, keeps only the lowest offset
+                    if ((year.mMaxOffset == year.mMinOffset) || (UtcOffsetOutOfRange(TimeSpan(0, baseOffset, 0) + rule.mDelta)))
+                    {
+                        // The marker pair of a rule that has no DST and only shifts the base offset
+                        hasRule = rule.mBaseDelta != TimeSpan.Zero;
+                        rule.mDelta = TimeSpan.Zero;
+                        rule.mMerges = true;
+                        rule.mStart = ToFixed(DateTime.MinValue);
+                        rule.mEnd = ToFixed(DateTime.MinValue.AddMilliseconds(1));
+                    }
+                    else
+                    {
+                        // One DST period per year, wrapping from the last forward to the first backward change if the year ends in DST
+                        hasRule = true;
+                        if (year.mLastUp > year.mLastDown)
+                        {
+                            rule.mStartWall = year.mLastUp;
+                            if ((year.mFirstDown != default) && (year.mFirstDown < year.mLastUp))
+                                rule.mEndWall = year.mFirstDown;
+                        }
+                        else
+                        {
+                            rule.mEndWall = year.mLastDown;
+                            if ((year.mFirstUp != default) && (year.mFirstUp < year.mLastDown))
+                                rule.mStartWall = year.mFirstUp;
+                        }
+                        rule.mMerges = (rule.mStartWall != default) && (rule.mEndWall != default);
+                        // In a one year rule a Jan 1 00:00 transition means DST from the start or to the end of the year
+                        rule.mStart = rule.mMerges ? ToFloating(rule.mStartWall) : ToFixed((rule.mStartWall != default) ? rule.mStartWall : DateTime.MinValue);
+                        rule.mEnd = rule.mMerges ? ToFloating(rule.mEndWall) : ToFixed((rule.mEndWall != default) ? rule.mEndWall : DateTime.MinValue);
+                    }
+                }
+
+                if ((pendingYear != -1) && ((!hasRule) || (!rule.mMerges) || (!pending.mMerges) || (rule.mDelta != pending.mDelta) ||
+                    (rule.mBaseDelta != pending.mBaseDelta) || (!rule.mStart.Equals(pending.mStart)) || (!rule.mEnd.Equals(pending.mEnd))))
+                {
+                    // The rule of the last year scanned also holds for every later year
+                    bool extend = (i == years.Count) && (pending.mMerges);
+                    if ((!extend) && (pendingYear == firstYear + i - 1) && (pending.mStartWall != default))
+                    {
+                        // A floating January 00:00 transition in a one year rule would read as a year boundary marker
+                        pending.mStart = ToFixed(pending.mStartWall);
+                        pending.mEnd = ToFixed(pending.mEndWall);
+                    }
+                    DateTime dateStart = DateTime(pendingYear, 1, 1);
+                    DateTime dateEnd = extend ? DateTime.MaxValue.Date : DateTime(firstYear + i - 1, 12, 31);
+                    if (AdjustmentRule.[Friend]ValidateAdjustmentRule(dateStart, dateEnd, pending.mDelta, pending.mStart, pending.mEnd) case .Err)
+                    {
+                        // CreateAdjustmentRule ignores a failed validation, which stops a Debug program at its first local time
+                        pending.mDelta = TimeSpan.Zero;
+                        pending.mStart = ToFixed(DateTime.MinValue);
+                        pending.mEnd = ToFixed(DateTime.MinValue.AddMilliseconds(1));
+                    }
+                    rules.Add(AdjustmentRule.[Friend]CreateAdjustmentRule(dateStart, dateEnd, pending.mDelta, pending.mStart, pending.mEnd, pending.mBaseDelta));
+                    pendingYear = -1;
+                }
+                if ((hasRule) && (pendingYear == -1))
+                {
+                    pendingYear = firstYear + i;
+                    pending = rule;
+                }
+            }
+
+            if ((baseOffset == 0) && (rules.IsEmpty))
+                return Utc;
+
+            int currentYear = firstYear + currentIdx;
+            String standardName = scope .();
+            String daylightName = scope .();
+            int32 januaryOffset = GetPosixUtcOffsetMinutes(ToUnix(DateTime(currentYear, 1, 15)), standardName);
+            int32 julyOffset = GetPosixUtcOffsetMinutes(ToUnix(DateTime(currentYear, 7, 15)), daylightName);
+            if (julyOffset < januaryOffset)
+            {
+                String swap = scope .(standardName);
+                standardName.Set(daylightName);
+                daylightName.Set(swap);
+            }
+
+            String id = scope .();
+            if ((Environment.GetEnvironmentVariable("TZ", id) case .Err) || (id.IsEmpty))
+            {
+                id.Clear();
+                char8[4096] path = ?;
+                int pathLen = readlink("/etc/localtime", &path[0], path.Count);
+                if (pathLen > 0)
+                    id.Append(&path[0], pathLen);
+            }
+            if (id.StartsWith(':'))
+                id.Remove(0, 1);
+            int zoneInfoIdx = id.IndexOf("zoneinfo/");
+            if (zoneInfoIdx != -1)
+                id.Remove(0, zoneInfoIdx + "zoneinfo/".Length);
+            if (id.IsEmpty)
+                id.Set(c_localId);
+
+            AdjustmentRule[] ruleArray = scope .[rules.Count];
+            rules.CopyTo(ruleArray);
+            return CreateCustomTimeZone(id, TimeSpan(0, baseOffset, 0), id, standardName, daylightName, ruleArray, false);
+        }
+#else
+        static private TimeZoneInfo GetLocalTimeZoneFromTzFile() {
             return Utc;
         }
+#endif // !BF_PLATFORM_WASM
 #endif // !FEATURE_WIN32_REGISTRY
 
 
