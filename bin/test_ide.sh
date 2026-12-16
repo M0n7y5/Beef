@@ -168,6 +168,24 @@ do
 	test_workspace IDE/Tests/$testpath
 done
 
+# A leak fails the test that made it, and the tests after it pass in the same process
+for bb in BeefBuild_d BeefBuild
+do
+	echo "Testing IDE/Tests/LeakAttrTest in $bb"
+	LEAK_LOG=${TMPDIR:-/tmp}/beef-leak-attr-$$.txt
+	exitCode=0
+	# -clean: a test binary is not relinked when only the runtime library changed
+	"./$bb" -clean -proddir="$ROOTPATH/IDE/Tests/LeakAttrTest" -test >"$LEAK_LOG" 2>&1 || exitCode=$?
+	verdicts=$(awk '/^Testing /{ test = $2 } /^ERROR: Test failed\./{ print "failed " test } /^Failed test |exited with error code/{ print "died: " $0 }' "$LEAK_LOG")
+	if [[ $exitCode == 0 || $verdicts != "failed 'LeakAttrTest.Tests.A_Leaks'"$'\n'"failed 'LeakAttrTest.Tests.D_LeaksTwo'" ]] || ! grep -q "^ERROR: Failed 2 tests$" "$LEAK_LOG"
+	then
+		cat "$LEAK_LOG"
+		rm -f "$LEAK_LOG"
+		fail 1
+	fi
+	rm -f "$LEAK_LOG"
+done
+
 for script in NewProject01 NewProject02
 do
 	for ide in "${BINARIES[@]}"
