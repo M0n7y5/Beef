@@ -252,6 +252,7 @@ public:
 	BfMethodDef* mBackupMethodDef;
 	BackupMatchKind mBackupMatchKind;
 	int mBackupArgMatchCount;
+	bool mBackupGenericArityMatches;
 	BfMethodDef* mBestMethodDef;
 	BfTypeInstance* mBestMethodTypeInstance;
 	BfMethodInstance* mBestRawMethodInstance;
