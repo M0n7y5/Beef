@@ -465,6 +465,12 @@ namespace IDE.Compiler
                 if (command is SetPassInstanceCommand)
                 {
                     var setPassInstanceCommand = (SetPassInstanceCommand)command;
+					// An earlier command made a pass instance of our own, and the end of the run must not delete the caller's
+					if (didPassInstanceAlloc)
+					{
+						delete passInstance;
+						didPassInstanceAlloc = false;
+					}
                     passInstance = setPassInstanceCommand.mPassInstance;
                 }
 				else if (command is DeletePassInstanceCommand)
