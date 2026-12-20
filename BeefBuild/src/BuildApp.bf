@@ -436,6 +436,12 @@ namespace BeefBuild
 			return false;
 		}
 
+		// A derived app that serves requests in place of running the command line's verb returns true
+		protected virtual bool UpdateLoaded()
+		{
+			return false;
+		}
+
 		public override void Update(bool batchStart)
 		{
 			base.Update(batchStart);
@@ -446,6 +452,9 @@ namespace BeefBuild
 			}
 			else
 			{
+				if (UpdateLoaded())
+					return;
+
 				if ((!mFailed) && (!mHandledVerb))
 				{
 					Project targetProject = null;
