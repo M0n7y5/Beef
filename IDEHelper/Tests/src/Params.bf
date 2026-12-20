@@ -334,6 +334,33 @@ class Params
 		}
 	}
 
+	struct SplatOne { public int64 mA; }
+	struct SplatTwo { public int32 mA, mB; }
+	struct SplatBig { public int64 mA, mB, mC; }
+	typealias SplatPack = (SplatOne one, SplatTwo two, SplatBig big, (int, int) pair);
+
+	static int64 PackOne(params (SplatOne, int) args) => args.0.mA * 10 + args.1;
+	static int64 PackTwo(params (SplatTwo, int) args) => args.0.mA * 100 + args.0.mB * 10 + args.1;
+	static int64 PackBig(params (SplatBig, int) args) => args.0.mA * 1000 + args.0.mB * 100 + args.0.mC * 10 + args.1;
+	static int64 PackNested(params ((int, int), int) args) => args.0.0 * 100 + args.0.1 * 10 + args.1;
+
+	static int64 PackGeneric<T>(params T args) where T : Tuple
+	{
+		T copy = args;
+		let vals = *(SplatPack*)(void*)&copy;
+		return vals.one.mA * 10000000 + vals.two.mA * 1000000 + vals.two.mB * 100000 + vals.big.mA * 10000 + vals.big.mB * 1000 + vals.big.mC * 100 + vals.pair.0 * 10 + vals.pair.1;
+	}
+
+	[Test]
+	public static void TestStructElements()
+	{
+		Test.Assert(PackOne(.() { mA = 7 }, 3) == 73);
+		Test.Assert(PackTwo(.() { mA = 1, mB = 2 }, 3) == 123);
+		Test.Assert(PackBig(.() { mA = 1, mB = 2, mC = 3 }, 4) == 1234);
+		Test.Assert(PackNested((1, 2), 3) == 123);
+		Test.Assert(PackGeneric(SplatOne() { mA = 4 }, SplatTwo() { mA = 5, mB = 6 }, SplatBig() { mA = 7, mB = 8, mC = 9 }, (1, 2)) == 45678912);
+	}
+
 	[Test]
 	public static void TestBasics()
 	{
