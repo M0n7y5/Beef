@@ -886,6 +886,8 @@ namespace IDE
 		public override void StopWatching()
 		{
 			base.StopWatching();
+			// The base only clears this outside CLI, and a folder still marked as watched stops watching again in its destructor
+			mIsWatching = false;
 
 			if (mWatchSelf)
 			{
