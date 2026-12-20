@@ -16,7 +16,7 @@ namespace System
 
 	static class Runtime
 	{
-		const int32 cVersion = 10;
+		const int32 cVersion = 11;
 
 		[CRepr]
 		struct BfDebugMessageData
@@ -135,6 +135,7 @@ namespace System
 			function void () mDebugMessageData_Fatal;
 			function void () mDebugMessageData_Clear;
 			function int32 (char8* kind, char8* arg1, char8* arg2, int arg3) mCheckErrorHandler;
+			function int32 (void* stackStart, char8** outReport) mGC_CollectTestLeaks;
 
 			static void* Alloc(int size)
 			{
@@ -232,6 +233,15 @@ namespace System
 #endif
 			}
 
+			static int32 GC_CollectTestLeaks(void* stackStart, char8** outReport)
+			{
+#if BF_ENABLE_REALTIME_LEAK_CHECK
+				return GC.[Friend]CollectTestLeaks(stackStart, outReport);
+#else
+				return 0;
+#endif
+			}
+
 			static void DebugMessageData_SetupError(char8* str, int32 stackWindbackCount)
 			{
 #if !BF_RUNTIME_REDUCED
@@ -288,6 +298,7 @@ namespace System
 				mDebugMessageData_Fatal = => DebugMessageData_Fatal;
 				mDebugMessageData_Clear = => DebugMessageData_Clear;
 				mCheckErrorHandler = => CheckErrorHandler_Thunk;
+				mGC_CollectTestLeaks = => GC_CollectTestLeaks;
 			}
 		};
 

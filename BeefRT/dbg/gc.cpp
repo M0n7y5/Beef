@@ -814,6 +814,12 @@ BFGC::BFGC()
 	//mEphemeronTombstone = NULL;
 	mWaitingForGC = false;
 	mCollectRequested = false;
+	mBoundaryRequested = false;
+	mBoundaryActive = false;
+	mTestBoundaries = false;
+	mBoundaryThreadId = 0;
+	mBoundaryStack = 0;
+	mBoundaryLeakCount = 0;
     mAllocSinceLastGC = 0;
     mFullGCTriggered = false;
 	mDebugDumpState = 0;
@@ -1226,8 +1232,10 @@ void BFGC::SweepSpan(tcmalloc_obj::Span* span, int expectedStartPage)
 
 			BFLOG2(GCLog::EVENT_FOUND, (intptr)obj, obj->mObjectFlags);
 
+			// A leak already reported in a test process stays allocated, and is neither reported again nor freed
+			bool reportedLeak = (mTestBoundaries) && ((objectFlags & (BF_OBJECTFLAG_ALLOCATED | BF_OBJECTFLAG_STACK_ALLOC | BF_OBJECTFLAG_DELETED)) == (BF_OBJECTFLAG_ALLOCATED | BF_OBJECTFLAG_STACK_ALLOC));
 			int markId = objectFlags & BF_OBJECTFLAG_MARK_ID_MASK;
-			if ((mCollectFailed) && (markId != mCurMarkId))
+			if (((mCollectFailed) || (reportedLeak)) && (markId != mCurMarkId))
 			{
 				while (true)
 				{
@@ -1247,7 +1255,7 @@ void BFGC::SweepSpan(tcmalloc_obj::Span* span, int expectedStartPage)
 				//obj->mObjectFlags = (BfObjectFlags)(obj->mObjectFlags  | mCurMarkId);
 				// Newly-allocated! Ignore, it will have its mark set soon (rare race condition)
 			}
-			else if ((markId == deleteMarkId) || (mSweepInfo.mShowAllAsLeaks))
+			else if ((!reportedLeak) && ((markId == deleteMarkId) || (mSweepInfo.mShowAllAsLeaks)))
 			{
 				if ((objectFlags & BF_OBJECTFLAG_DELETED) == 0)
 				{
@@ -1374,6 +1382,23 @@ void BFGC::Sweep()
 
 extern Beefy::StringT<0> gDbgErrorString;
 
+static int GetObjectAllocStackTrace(bf::System::Object* obj, intptr*& outTrace)
+{
+	if ((obj->mObjectFlags & BfObjectFlag_AllocInfo) != 0)
+	{
+		intptr size = obj->mDbgAllocInfo;
+		outTrace = (intptr*)((uint8*)obj + size + sizeof(intptr));
+		return (int)((*(intptr*)((uint8*)obj + size) >> 8) & 0xFFFF);
+	}
+	if ((obj->mObjectFlags & BfObjectFlag_AllocInfo_Short) != 0)
+	{
+		outTrace = (intptr*)((uint8*)obj + (obj->mDbgAllocInfo >> 16));
+		return (int)(obj->mDbgAllocInfo & 0xFF);
+	}
+	outTrace = &obj->mDbgAllocInfo;
+	return (obj->mDbgAllocInfo > 1) ? 1 : 0;
+}
+
 void BFGC::ProcessSweepInfo()
 {
 	if (mSweepInfo.mLeakCount > 0)
@@ -1401,6 +1426,7 @@ void BFGC::ProcessSweepInfo()
 			mSweepInfo.mLeakCount, (mSweepInfo.mLeakCount != 1) ? "s" : "");
 		gDbgErrorString = errorStr;
 		gDbgErrorString += "\n";
+		Beefy::String report = StrFormat("%d object memory leak%s detected.\n", mSweepInfo.mLeakCount, (mSweepInfo.mLeakCount != 1) ? "s" : "");
 
 #ifdef BF_GC_DEBUGSWEEP
 		Sleep(100);
@@ -1427,6 +1453,7 @@ void BFGC::ProcessSweepInfo()
 					errorStr += header;
 
 					gDbgErrorString += header;
+					report += header;
 				}
 
 				if (passLeakCount == 20000) // Only display so many...
@@ -1439,6 +1466,12 @@ void BFGC::ProcessSweepInfo()
 				if (gDbgErrorString.length() < 256)
 					gDbgErrorString += StrFormat("   (%s)0x%@\n", typeName.c_str(), obj);
 
+				report += StrFormat("   (%s)0x%llx\n", typeName.c_str(), (unsigned long long)(uintptr)obj);
+				intptr* trace = NULL;
+				int traceCount = GetObjectAllocStackTrace(obj, trace);
+				for (int traceIdx = 0; traceIdx < traceCount; traceIdx++)
+					report += StrFormat("      0x%llx\n", (unsigned long long)(uintptr)trace[traceIdx]);
+
 				passLeakCount++;
 			}
 		}
@@ -1446,12 +1479,28 @@ void BFGC::ProcessSweepInfo()
 		//TODO: Testing!
 		//OutputDebugStrF(gDbgErrorString.c_str());
 
-		gBfRtDbgCallbacks.SetErrorString(gDbgErrorString.c_str());
-		gBfRtDbgCallbacks.DebugMessageData_SetupError(errorStr.c_str(), 1);
+		bool debuggerPresent = ::IsDebuggerPresent() != 0;
+		if (mBoundaryActive)
+		{
+			mBoundaryReport = report;
+			mBoundaryLeakCount = mSweepInfo.mLeakCount;
+		}
+		else if ((mTestBoundaries) && (!debuggerPresent))
+		{
+			// Without a debugger the break below ends the process silently
+			fputs(report.c_str(), stderr);
+			fflush(stderr);
+		}
 
-		mCritSect.Unlock();
-		BF_DEBUG_BREAK();
-		mCritSect.Lock();
+		if ((!mBoundaryActive) || (debuggerPresent))
+		{
+			gBfRtDbgCallbacks.SetErrorString(gDbgErrorString.c_str());
+			gBfRtDbgCallbacks.DebugMessageData_SetupError(errorStr.c_str(), 1);
+
+			mCritSect.Unlock();
+			BF_DEBUG_BREAK();
+			mCritSect.Lock();
+		}
 
 		for (auto obj : mSweepInfo.mLeakObjects)
 		{
@@ -1756,11 +1805,16 @@ bool BFGC::ScanThreads()
 		}
 
 		mQueueMarkObjects = true;
-		ConservativeScan(regVals, regValCount * sizeof(intptr));
+		// The test thread waits in CollectTestLeaks: its registers and the frames below its boundary belong to calls that returned
+		bool atTestBoundary = (mBoundaryActive) && (thread->mThreadId == mBoundaryThreadId);
+		if (!atTestBoundary)
+			ConservativeScan(regVals, regValCount * sizeof(intptr));
 		intptr prevStackStart = thread->mStackStart;
 		thread->CalcStackStart();
 
 		thread->mLastStackPtr = stackPtr;
+		if ((atTestBoundary) && (stackPtr < mBoundaryStack))
+			stackPtr = mBoundaryStack;
 		int length = thread->mStackStart - stackPtr;
 
 		AdjustStackPtr(stackPtr, length);
@@ -2367,6 +2421,7 @@ void BFGC::Run()
 		lastGCTick = tickNow;
 		mCollectRequested = false;
 		mPerformingCollection = true;
+		mBoundaryActive = mBoundaryRequested;
 		BF_FULL_MEMORY_FENCE();
 		while (true)
 		{
@@ -2383,6 +2438,12 @@ void BFGC::Run()
 		ReleaseCheckUpdate(true);
 		BF_FULL_MEMORY_FENCE();
 		mCollectDoneEvent.Set(true);
+		if (mBoundaryActive)
+		{
+			mBoundaryActive = false;
+			mBoundaryRequested = false;
+			mBoundaryDoneEvent.Set();
+		}
 	}
 
 	mRunning = false;
@@ -3021,6 +3082,27 @@ void BFGC::Collect(bool async)
 	}
 }
 
+int32 BFGC::CollectTestLeaks(void* stackStart, const char** outReport)
+{
+	if (!mRunning)
+		return 0;
+	{
+		Beefy::AutoCrit autoCrit(mCritSect);
+		mTestBoundaries = true;
+		mBoundaryThreadId = BfpThread_GetCurrentId();
+		mBoundaryStack = (intptr)stackStart;
+		mBoundaryLeakCount = 0;
+		mBoundaryReport.Clear();
+		mBoundaryRequested = true;
+		mCollectRequested = true;
+	}
+	BF_FULL_MEMORY_FENCE();
+	mCollectEvent.Set();
+	mBoundaryDoneEvent.WaitFor();
+	*outReport = mBoundaryReport.c_str();
+	return mBoundaryLeakCount;
+}
+
 void BFGC::WriteDebugDumpState()
 {
 	struct DebugInfo
@@ -3342,6 +3424,11 @@ void GC::DebugDumpLeaks()
 	gBFGC.DebugDumpLeaks();
 }
 
+int32 GC::CollectTestLeaks(void* stackStart, char** outReport)
+{
+	return gBFGC.CollectTestLeaks(stackStart, (const char**)outReport);
+}
+
 void GC::SetReleaseThreshold(uint64 allowedWasteBytes, float allowedWastePercentage, float maxPressure)
 {
 	gBFGC.SetReleaseThreshold(allowedWasteBytes, allowedWastePercentage, maxPressure);
@@ -3449,6 +3536,11 @@ void GC::SetReleaseThreshold(uint64 allowedWasteBytes, float allowedWastePercent
 
 void GC::SetReleaseCheckPeriod(intptr periodMS)
 {
+}
+
+int32 GC::CollectTestLeaks(void* stackStart, char** outReport)
+{
+	return BfGCCollectTestLeaks(stackStart, (const char**)outReport);
 }
 
 extern "C" BFRT_EXPORT bool BfGC_GetReleaseStats(BfGCReleaseStats* stats)

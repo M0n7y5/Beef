@@ -699,6 +699,9 @@ struct BfRawAllocInfo
 	int64 mAllocIdx;
 };
 
+// Epoch of leaks reported at a test boundary: they are never marked or reported again
+#define BF_GC_EPOCH_REPORTED -1
+
 // Never deleted: blocks are still freed while static destructors run at exit
 static Dictionary<void*, BfRawAllocInfo>* gRawAllocs = new Dictionary<void*, BfRawAllocInfo>();
 static CritSect* gRawAllocCritSect = new CritSect();
@@ -771,7 +774,7 @@ static void AppendStackTrace(String& str, intptr* trace, int count)
 		str += StrFormat("      0x%llx\n", (unsigned long long)trace[traceIdx]);
 }
 
-static void ReportLeaks(Array<BfRawLeak>& objectLeaks, Array<BfRawLeak>& rawLeaks, Dictionary<void*, BfRawAllocInfo>& liveAllocs, bool fromCollector)
+static void ReportLeaks(Array<BfRawLeak>& objectLeaks, Array<BfRawLeak>& rawLeaks, Dictionary<void*, BfRawAllocInfo>& liveAllocs, bool fromCollector, String* outReport = NULL)
 {
 	auto compareLeaks = [](const BfRawLeak& lhs, const BfRawLeak& rhs) { return lhs.mAllocInfo.mAllocIdx < rhs.mAllocInfo.mAllocIdx; };
 	objectLeaks.Sort(compareLeaks);
@@ -918,9 +921,14 @@ static void ReportLeaks(Array<BfRawLeak>& objectLeaks, Array<BfRawLeak>& rawLeak
 		}
 	}
 
-	if (!debuggerPresent)
+	if ((!debuggerPresent) || (outReport != NULL))
 	{
 		report += "Allocation stack traces: resolve with addr2line -f -C -e <binary> <address>\n";
+		if (outReport != NULL)
+		{
+			*outReport = report;
+			return;
+		}
 		fputs(report.c_str(), stderr);
 		fflush(stderr);
 		if (fromCollector)
@@ -955,7 +963,7 @@ void BfRawShutdown()
 		BfRawLeak leak = { kv.mKey, kv.mValue };
 		if (kv.mValue.mRawAllocData == &sObjectAllocData)
 		{
-			if ((((bf::System::Object*)kv.mKey)->mObjectFlags & BfObjectFlag_Deleted) == 0)
+			if (((((bf::System::Object*)kv.mKey)->mObjectFlags & BfObjectFlag_Deleted) == 0) && (kv.mValue.mMarkEpoch != BF_GC_EPOCH_REPORTED))
 				objectLeaks.Add(leak);
 		}
 		else
@@ -999,6 +1007,11 @@ static BfpTLS* gGCThreadExitTLS = NULL;
 static BfpThread* gGCThread = NULL;
 static volatile bool gGCExiting = false;
 static volatile bool gGCCollectRequested = false;
+static BfGCThread* volatile gGCBoundaryThread = NULL;
+static volatile intptr gGCBoundaryStack = 0;
+static String* gGCBoundaryReport = new String();
+static int gGCBoundaryLeakCount = 0;
+static SyncEvent* gGCBoundaryDoneEvent = new SyncEvent();
 static volatile intptr gGCAutoCollectPeriod = 2000;
 static volatile intptr gGCFreeTrigger = 64 * 1024 * 1024;
 static intptr gGCDeletedSinceCollect = 0;
@@ -1039,7 +1052,7 @@ static void BfGCMarkPtr(void* ptr)
 	BfRawAllocInfo* allocInfo = NULL;
 	if (!gRawAllocs->TryGetValue(ptr, &allocInfo))
 		return;
-	if ((allocInfo->mRawAllocData != &sObjectAllocData) || (allocInfo->mMarkEpoch == gGCMarkEpoch))
+	if ((allocInfo->mRawAllocData != &sObjectAllocData) || (allocInfo->mMarkEpoch == gGCMarkEpoch) || (allocInfo->mMarkEpoch == BF_GC_EPOCH_REPORTED))
 		return;
 	bf::System::Object* obj = (bf::System::Object*)ptr;
 	if ((obj->mObjectFlags & BfObjectFlag_Allocated) == 0)
@@ -1101,7 +1114,7 @@ static void BfGCMarkRawRoots()
 	}
 }
 
-static bool BfGCMark()
+static bool BfGCMark(BfGCThread* boundaryThread, intptr boundaryStack)
 {
 	gGCMarkEpoch++;
 	if (gGCMarkEpoch <= 0)
@@ -1138,6 +1151,15 @@ static bool BfGCMark()
 			{
 				typedef void(*MarkFunc)(void*);
 				((MarkFunc)tlsMember.mMarkFunc)(gcThread->mTLSAnchor + tlsMember.mOffset);
+			}
+
+			if (gcThread == boundaryThread)
+			{
+				// Frames below boundaryStack and this thread's registers belong to calls that returned
+				if (gcThread->mStackStart > boundaryStack)
+					BfGCScanRange((void*)boundaryStack, gcThread->mStackStart - boundaryStack);
+				BfGCDrainMarkStack();
+				continue;
 			}
 
 			intptr regVals[128];
@@ -1177,10 +1199,10 @@ static bool BfGCMark()
 	return succeeded;
 }
 
-static void BfGCCollectNow()
+static int BfGCCollectNow(BfGCThread* boundaryThread, intptr boundaryStack, String* outReport)
 {
 	if (!BFRTCALLBACKS.GC_CallRootCallbacks())
-		return;
+		return 0;
 
 	Array<BfRawLeak> objectLeaks;
 	Array<void*> deletedFrees;
@@ -1195,10 +1217,10 @@ static void BfGCCollectNow()
 		bool marked;
 		{
 			AutoCrit threadsCrit(*gGCThreadsCritSect);
-			marked = BfGCMark();
+			marked = BfGCMark(boundaryThread, boundaryStack);
 		}
 		if (!marked)
-			return;
+			return 0;
 
 		for (auto& kv : *gRawAllocs)
 		{
@@ -1207,9 +1229,9 @@ static void BfGCCollectNow()
 			bf::System::Object* obj = (bf::System::Object*)kv.mKey;
 			if ((obj->mObjectFlags & BfObjectFlag_Deleted) != 0)
 				deletedFrees.Add(kv.mKey);
-			else if ((obj->mObjectFlags & BfObjectFlag_Allocated) != 0)
+			else if (((obj->mObjectFlags & BfObjectFlag_Allocated) != 0) && (kv.mValue.mMarkEpoch != BF_GC_EPOCH_REPORTED))
 			{
-				kv.mValue.mMarkEpoch = gGCMarkEpoch;
+				kv.mValue.mMarkEpoch = (outReport != NULL) ? BF_GC_EPOCH_REPORTED : gGCMarkEpoch;
 				BfRawLeak leak = { kv.mKey, kv.mValue };
 				objectLeaks.Add(leak);
 			}
@@ -1226,8 +1248,9 @@ static void BfGCCollectNow()
 		Array<BfRawLeak> rawLeaks;
 		Dictionary<void*, BfRawAllocInfo> liveAllocs;
 		SnapshotAllocs(liveAllocs);
-		ReportLeaks(objectLeaks, rawLeaks, liveAllocs, true);
+		ReportLeaks(objectLeaks, rawLeaks, liveAllocs, true, outReport);
 	}
+	return (int)objectLeaks.mSize;
 }
 
 static void BF_CALLTYPE BfGCRun(void* param)
@@ -1242,6 +1265,16 @@ static void BF_CALLTYPE BfGCRun(void* param)
 			break;
 
 		static uint32 lastCollectTick = BFTickCount();
+		BfGCThread* boundaryThread = gGCBoundaryThread;
+		if (boundaryThread != NULL)
+		{
+			gGCBoundaryLeakCount = BfGCCollectNow(boundaryThread, gGCBoundaryStack, gGCBoundaryReport);
+			gGCBoundaryThread = NULL;
+			lastCollectTick = BFTickCount();
+			gGCBoundaryDoneEvent->Set();
+			continue;
+		}
+
 		uint32 tickNow = BFTickCount();
 		period = gGCAutoCollectPeriod;
 		if ((period >= 0) && ((intptr)(tickNow - lastCollectTick) >= period))
@@ -1251,7 +1284,7 @@ static void BF_CALLTYPE BfGCRun(void* param)
 		gGCCollectRequested = false;
 		lastCollectTick = tickNow;
 
-		BfGCCollectNow();
+		BfGCCollectNow(NULL, 0, NULL);
 		gGCCollectDoneEvent->Set(true);
 	}
 }
@@ -1288,6 +1321,19 @@ void BfGCCollect(bool async)
 	gGCCollectEvent->Set();
 	if (!async)
 		gGCCollectDoneEvent->WaitFor();
+}
+
+int32 BfGCCollectTestLeaks(void* stackStart, const char** outReport)
+{
+	if ((gGCThread == NULL) || (gCurGCThread == NULL))
+		return 0;
+	gGCBoundaryStack = (intptr)stackStart;
+	gGCBoundaryReport->Clear();
+	gGCBoundaryThread = gCurGCThread;
+	gGCCollectEvent->Set();
+	gGCBoundaryDoneEvent->WaitFor();
+	*outReport = gGCBoundaryReport->c_str();
+	return gGCBoundaryLeakCount;
 }
 
 void BfGCSetAutoCollectPeriod(intptr periodMS)
@@ -1391,6 +1437,11 @@ void BfGCStopCollecting()
 
 void BfGCCollect(bool async)
 {
+}
+
+int32 BfGCCollectTestLeaks(void* stackStart, const char** outReport)
+{
+	return 0;
 }
 
 void BfGCSetAutoCollectPeriod(intptr periodMS)

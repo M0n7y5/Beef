@@ -838,13 +838,33 @@ void Internal::Test_Write(char* strPtr)
 	}
 }
 
+static void TestReportLeaks(void* stackStart)
+{
+	const char* report = NULL;
+	if ((gBfRtCallbacks.GC_CollectTestLeaks == NULL) || (gBfRtCallbacks.GC_CollectTestLeaks(stackStart, &report) == 0))
+		return;
+
+	Beefy::String reportStr = report;
+	Beefy::String str = ":TestWrite\t";
+	str += reportStr;
+	str.Replace('\n', '\r');
+	str += "\n:TestLeak\t";
+	str += reportStr.Substring(0, reportStr.IndexOf('\n'));
+	str += "\n";
+	TestString(str);
+}
+
 int32 Internal::Test_Query()
 {
+	uint32 tickEnd = BfpSystem_TickCount();
+	// The scan of this thread starts at the caller's frame: the frames below it are tests that returned
+#ifdef _MSC_VER
+	TestReportLeaks(_AddressOfReturnAddress());
+#else
+	TestReportLeaks(__builtin_frame_address(0));
+#endif
 	if (gTestMethodIdx != -1)
-	{
-		uint32 tickEnd = BfpSystem_TickCount();
 		TestString(StrFormat(":TestResult\t%d\n", tickEnd - gTestStartTick));
-	}
 
 	TestString(":TestQuery\n");
 
