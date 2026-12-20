@@ -741,6 +741,13 @@ void Internal::Dbg_ObjectPreDelete(bf::System::Object* object)
 	{
 		if ((object->mObjectFlags & BfObjectFlag_Allocated) == 0)
 			errorPtr = "Attempting to delete stack-allocated object";
+#ifdef BF_GC_SUPPORTED
+		else if (gBFGC.mTestBoundaries)
+		{
+			// The leak was already charged to a test, and the pointer this delete used was hidden from the scan
+			object->mObjectFlags = (BfObjectFlags)(object->mObjectFlags & ~BfObjectFlag_StackAlloc);
+		}
+#endif
 		else
 			errorPtr = "Deleting an object that was detected as leaked (internal error)";
 	}

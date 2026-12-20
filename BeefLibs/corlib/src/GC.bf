@@ -142,6 +142,8 @@ namespace System
 		[CallingConvention(.Cdecl)]
 		public extern static void DebugDumpLeaks();
 		[CallingConvention(.Cdecl)]
+		extern static int32 CollectTestLeaks(void* stackStart, char8** outReport);
+		[CallingConvention(.Cdecl)]
         public extern static void Mark(Object obj);
 		[CallingConvention(.Cdecl)]
 		public extern static void Mark(void* ptr, int size);

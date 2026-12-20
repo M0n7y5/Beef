@@ -3,7 +3,7 @@
 #include "BeefySysLib/Common.h"
 #include "BeefySysLib/util/String.h"
 
-#define BFRT_VERSION 10
+#define BFRT_VERSION 11
 
 #ifdef BFRT_DYNAMIC
 #define BFRT_EXPORT __declspec(dllexport)
@@ -111,6 +111,7 @@ namespace bf
 				void(*DebugMessageData_Fatal)();
 				void(*DebugMessageData_Clear)();
 				int(*CheckErrorHandler)(const char* kind, const char* arg1, const char* arg2, intptr arg3);
+				int32(*GC_CollectTestLeaks)(void* stackStart, const char** outReport);
 			};
 
 		public:

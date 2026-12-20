@@ -39,6 +39,9 @@ PUSHD %~dp0..\
 @CALL :TEST
 @IF !ERRORLEVEL! NEQ 0 GOTO HADERROR
 
+@CALL :LEAKATTRTEST
+@IF !ERRORLEVEL! NEQ 0 GOTO HADERROR
+
 @SET TESTPATH=IDE\Tests\BugW001
 @CALL :TEST
 @IF !ERRORLEVEL! NEQ 0 GOTO HADERROR
@@ -92,6 +95,22 @@ PUSHD %~dp0..\
 @IF !ERRORLEVEL! NEQ 0 GOTO HADERROR
 
 @GOTO :EMPTYTEST
+
+:LEAKATTRTEST
+@REM A leak fails the test that made it, and the tests after it pass in the same process
+@ECHO Testing IDE\Tests\LeakAttrTest in BeefBuild_d - Win64
+powershell -NoProfile -ExecutionPolicy Bypass -File %~dp0..\IDE\Tests\LeakAttrTest\check.ps1 -BeefBuild %~dp0..\IDE\dist\BeefBuild_d.exe
+@IF !ERRORLEVEL! NEQ 0 GOTO:EOF
+@IF !FASTTEST! NEQ 1 (
+	@ECHO Testing IDE\Tests\LeakAttrTest in BeefBuild - Win64
+	powershell -NoProfile -ExecutionPolicy Bypass -File %~dp0..\IDE\Tests\LeakAttrTest\check.ps1 -BeefBuild %~dp0..\IDE\dist\BeefBuild.exe
+	@IF !ERRORLEVEL! NEQ 0 GOTO:EOF
+
+	@ECHO Testing IDE\Tests\LeakAttrTest in BeefBuild_d - Win32
+	powershell -NoProfile -ExecutionPolicy Bypass -File %~dp0..\IDE\Tests\LeakAttrTest\check.ps1 -BeefBuild %~dp0..\IDE\dist\BeefBuild_d.exe -Platform Win32
+	@IF !ERRORLEVEL! NEQ 0 GOTO:EOF
+)
+GOTO:EOF
 
 :TEST
 @FOR %%i IN (%TESTPATH%\scripts\*.txt) DO (

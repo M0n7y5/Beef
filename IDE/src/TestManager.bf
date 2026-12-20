@@ -29,6 +29,7 @@ namespace IDE
 			public bool mProfile;
 			public bool mIgnore;
 			public bool mFailed;
+			public bool mLeaked;
 			public bool mExecuted;
 		}
 
@@ -419,7 +420,8 @@ namespace IDE
 								}
 								else
 								{
-									curProjectInfo.mFailedCount++;
+									if (!testEntry.mLeaked)
+										curProjectInfo.mFailedCount++;
 									QueueOutputLine("ERROR: Test should have failed but didn't: '{0}' defined at line {2}:{3} in {1}", testEntry.mName, testEntry.mFilePath, testEntry.mLine + 1, testEntry.mColumn + 1);
 								}
 							}
@@ -451,6 +453,28 @@ namespace IDE
 									failed = true;
 							}
 							break;
+						case ":TestLeak":
+							StringView leakStr = cmd.Substring(cmdParts[0].Length + 1);
+							if (curTestRunCount == 0)
+							{
+								QueueOutputLine("ERROR: Leaked before the first test: {}", leakStr);
+								gApp.TestFailed();
+							}
+							else
+							{
+								var testEntry = testInstance.mTestEntries[testInstance.mCurTestIdx];
+								// A ShouldFail test's expected failure does not excuse its leak
+								if ((!testEntry.mFailed) || (testEntry.mShouldFail))
+								{
+									testFailCount++;
+									curProjectInfo.mFailedCount++;
+								}
+								testEntry.mLeaked = true;
+								if (!testEntry.mShouldFail)
+									testEntry.mFailed = true;
+								FlushTestStart();
+								QueueOutputLine("ERROR: Test failed. {}", leakStr);
+							}
 						case ":TestWrite":
 							String str = scope String()..Append(cmd.Substring(cmdParts[0].Length + 1));
 							str.Replace('\r', '\n');
