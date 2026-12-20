@@ -150,6 +150,34 @@ namespace IDETest
 			Method7<int>(); //FAIL The type 'int' must be a reference type in order to use it as parameter 'comptype(typeof(T))' for 'IDETest.Generics.Method7<int>()'
 		}
 
+		abstract class AbstractShape
+		{
+			public abstract int Sides();
+		}
+
+		class Square : AbstractShape
+		{
+			public override int Sides() => 4;
+		}
+
+		static int MakeShape<T>() where T : AbstractShape, new
+		{
+			let shape = scope T();
+			return shape.Sides();
+		}
+
+		static void Construct<T>() where T : new
+		{
+			let val = scope T();
+		}
+
+		static void TestNewConstraint()
+		{
+			MakeShape<Square>();
+			MakeShape<AbstractShape>(); //FAIL The type 'IDETest.Generics.AbstractShape' must have an accessible default constructor in order to use it as parameter 'T' for 'IDETest.Generics.MakeShape<IDETest.Generics.AbstractShape>()'
+			Construct<delegate void()>(); //FAIL The type 'delegate void()' must have an accessible default constructor in order to use it as parameter 'T'
+		}
+
 		public static void CircDepMethod<T, T2>() where T : T2 where T2 : T //FAIL
 		{
 
