@@ -592,7 +592,7 @@ namespace IDE.Compiler
 					{
 						String sourceFilePath = scope String();
 					    projectSource.GetFullImportPath(sourceFilePath);
-						gApp.mErrorsPanel.ClearParserErrors(sourceFilePath);
+						gApp.mErrorsPanel?.ClearParserErrors(sourceFilePath);
 					}
 
                     var bfParser = mBfSystem.FileRemoved(fileRemovedCommand.mProjectSource);
